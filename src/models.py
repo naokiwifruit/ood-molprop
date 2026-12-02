@@ -1,6 +1,7 @@
 """The five learning algorithms and their hyperparameter grids.
 
-The pipeline standardizes the features before fitting.
+RDKit descriptors and the labels are standardized with the statistics of the molecules used for fitting.
+Fingerprints are left unscaled.
 """
 
 from collections.abc import Callable
@@ -8,6 +9,7 @@ from typing import NamedTuple
 
 import xgboost as xgb
 from sklearn.base import BaseEstimator
+from sklearn.compose import TransformedTargetRegressor
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.neural_network import MLPRegressor
@@ -15,10 +17,14 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 
+from src.features import FeatureType
+
 N_FOLDS = 3
 MAX_PLS_COMPONENTS = 10
 SCALER_STEP = "scaler"
 MODEL_STEP = "model"
+# Prefix of the hyperparameter names of the estimator inside the label-standardizing wrapper and the pipeline.
+PARAM_PREFIX = f"regressor__{MODEL_STEP}__"
 
 
 class AlgorithmSpec(NamedTuple):
@@ -27,22 +33,24 @@ class AlgorithmSpec(NamedTuple):
 
 
 class SearchSpace(NamedTuple):
-    pipeline: Pipeline
+    model: TransformedTargetRegressor
     grid: dict[str, list]
 
 
-def pls(n_molecules: int, n_features: int, random_state: int) -> AlgorithmSpec:
+def pls(n_molecules: int, n_features: int, feature_type: FeatureType, random_state: int) -> AlgorithmSpec:
     # The number of PLS components cannot exceed the number of molecules in a CV fold.
     max_components = min(MAX_PLS_COMPONENTS, n_features, n_molecules // N_FOLDS)
-    return AlgorithmSpec(PLSRegression(), {"n_components": list(range(1, max_components))})
+    # PLS scales the features to unit variance by default, which is turned off for fingerprints.
+    estimator = PLSRegression(scale=feature_type == FeatureType.DESCRIPTOR)
+    return AlgorithmSpec(estimator, {"n_components": list(range(1, max_components))})
 
 
-def svr(n_molecules: int, n_features: int, random_state: int) -> AlgorithmSpec:
+def svr(n_molecules: int, n_features: int, feature_type: FeatureType, random_state: int) -> AlgorithmSpec:
     grid = {"kernel": ["rbf"], "C": [0.1, 1, 10, 100], "gamma": ["scale", "auto", 0.1, 1, 10, 100]}
     return AlgorithmSpec(SVR(), grid)
 
 
-def random_forest(n_molecules: int, n_features: int, random_state: int) -> AlgorithmSpec:
+def random_forest(n_molecules: int, n_features: int, feature_type: FeatureType, random_state: int) -> AlgorithmSpec:
     grid = {
         "n_estimators": [100, 500, 1000],
         "max_depth": [10, 25, 50],
@@ -53,7 +61,7 @@ def random_forest(n_molecules: int, n_features: int, random_state: int) -> Algor
     return AlgorithmSpec(RandomForestRegressor(random_state=random_state), grid)
 
 
-def xgboost(n_molecules: int, n_features: int, random_state: int) -> AlgorithmSpec:
+def xgboost(n_molecules: int, n_features: int, feature_type: FeatureType, random_state: int) -> AlgorithmSpec:
     grid = {
         "learning_rate": [0.05, 0.1],
         "max_depth": [3, 6, 9],
@@ -67,7 +75,7 @@ def xgboost(n_molecules: int, n_features: int, random_state: int) -> AlgorithmSp
     return AlgorithmSpec(xgb.XGBRegressor(random_state=random_state), grid)
 
 
-def mlp(n_molecules: int, n_features: int, random_state: int) -> AlgorithmSpec:
+def mlp(n_molecules: int, n_features: int, feature_type: FeatureType, random_state: int) -> AlgorithmSpec:
     grid = {
         "hidden_layer_sizes": [(50,), (50, 50), (50, 50, 50)],
         "alpha": [0, 0.01, 0.1],
@@ -78,7 +86,7 @@ def mlp(n_molecules: int, n_features: int, random_state: int) -> AlgorithmSpec:
     return AlgorithmSpec(estimator, grid)
 
 
-ALGORITHMS: dict[str, Callable[[int, int, int], AlgorithmSpec]] = {
+ALGORITHMS: dict[str, Callable[[int, int, FeatureType, int], AlgorithmSpec]] = {
     "PLS": pls,
     "SVR": svr,
     "RF": random_forest,
@@ -87,7 +95,12 @@ ALGORITHMS: dict[str, Callable[[int, int, int], AlgorithmSpec]] = {
 }
 
 
-def make_pipeline(algorithm: str, n_molecules: int, n_features: int, random_state: int) -> SearchSpace:
-    spec = ALGORITHMS[algorithm](n_molecules, n_features, random_state)
-    pipeline = Pipeline([(SCALER_STEP, StandardScaler()), (MODEL_STEP, spec.estimator)])
-    return SearchSpace(pipeline, {f"{MODEL_STEP}__{name}": values for name, values in spec.grid.items()})
+def make_model(
+    algorithm: str, feature_type: FeatureType, n_molecules: int, n_features: int, random_state: int
+) -> SearchSpace:
+    spec = ALGORITHMS[algorithm](n_molecules, n_features, feature_type, random_state)
+    scaler = StandardScaler() if feature_type == FeatureType.DESCRIPTOR else "passthrough"
+    pipeline = Pipeline([(SCALER_STEP, scaler), (MODEL_STEP, spec.estimator)])
+    # The labels are standardized before fitting, and the predictions are returned in the original units.
+    model = TransformedTargetRegressor(regressor=pipeline, transformer=StandardScaler())
+    return SearchSpace(model, {f"{PARAM_PREFIX}{name}": values for name, values in spec.grid.items()})

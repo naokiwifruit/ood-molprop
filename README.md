@@ -35,8 +35,8 @@ The first two commands take seconds, and the third about a minute per trial. It 
 density n100 seed0
   baseline: PLS_descriptor
             baseline  ensemble    mmp_pl
-  id_r2        0.854     0.829     0.802
-  ood_r2       0.214     0.210     0.491
+  id_r2        0.854     0.853     0.817
+  ood_r2       0.214     0.495     0.506
 ```
 
 Building the data sets and virtual molecules of the paper (four tasks, training set sizes 50, 100, 200, and 300, 30 seeds) takes about a minute and 160 MB:
@@ -97,7 +97,7 @@ Output: `data/tasks/<task>/n{size}/seed{seed}/virtual_molecules.csv` with the co
 
 Builds and evaluates the three models of each trial:
 
-- **Candidates**: five algorithms (PLS, SVR, random forest, XGBoost, and MLP) × three representations (RDKit descriptors, ECFP4, and ECFP4 count), tuned by 3-fold cross-validation on the training molecules. Each candidate gets a held-out RMSE and R² from its out-of-fold predictions.
+- **Candidates**: five algorithms (PLS, SVR, random forest, XGBoost, and MLP) × three representations (RDKit descriptors, ECFP4, and ECFP4 count), tuned by 3-fold cross-validation on the training molecules. The RDKit descriptors and the labels are standardized with the mean and variance of the molecules used to fit each model, and the fingerprints are left unscaled. Each candidate gets a held-out RMSE and R² from its out-of-fold predictions.
 - **Baseline**: the candidate with the lowest held-out RMSE.
 - **Ensemble**: the five algorithms sharing the representation of the baseline, weighted by the inverse of their held-out RMSE. Members with a negative held-out R² are excluded.
 - **MMP-PL**: the baseline retrained on the training molecules and the virtual molecules, whose pseudo-labels are assigned by the Ensemble.
